@@ -1,1 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" role="img" aria-labelledby="title"><title id="title">Nexus Offline</title><defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#222b39"/><stop offset="1" stop-color="#11151c"/></linearGradient><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#FFE0A4"/><stop offset="1" stop-color="#F6BD60"/></linearGradient></defs><rect x="2" y="2" width="156" height="156" rx="38" fill="url(#a)" stroke="#354251" stroke-width="2"/><circle cx="80" cy="80" r="50" fill="#F6BD60" fill-opacity=".10" stroke="#F6BD60" stroke-opacity=".3"/><path d="M86 28 46 86h31l-5 45 41-60H83z" fill="url(#b)" stroke="#F6BD60" stroke-width="1" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+<rect x="4" y="4" width="100" height="100" rx="18" fill="#141d2b"/><circle cx="54" cy="54" r="37" fill="#273a54"/>
+<path d="M30 77V34l10-5 28 33V31h10v42l-10 5-28-33v32Z" fill="#ecf5ff"/>
+<path d="m30 34 10-5 38 44-10 5Z" fill="#74acff"/>
+<path d="m78 17 2.4 7.6L88 27l-7.6 2.4L78 37l-2.4-7.6L68 27l7.6-2.4Z" fill="#f7c66c"/>
+</svg>

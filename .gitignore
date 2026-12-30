@@ -8,3 +8,9 @@ local.properties
 app/google-services.json
 *.apk
 *.litertlm
+
+# Signing keys and local credentials must never be committed
+*.p12
+*.pfx
+*.pem
+*.key

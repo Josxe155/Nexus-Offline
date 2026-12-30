@@ -27,12 +27,18 @@ El modelo se descarga una sola vez, se verifica y permanece en el almacenamiento
 ## 📱 Primeros pasos
 
 1. Descarga la versión publicada desde [GitHub Releases](https://github.com/Josxe155/Nexus-Offline/releases).
-2. Instala el APK en un equipo Android 12 o superior. Android puede pedir permiso para instalar aplicaciones de esa fuente.
-3. Abre Nexus Offline y toca **Preparar modo sin conexión** con una conexión Wi-Fi.
-4. Espera a que termine la descarga del modelo (aprox. 343 MB). La integridad se comprueba antes de guardarlo.
-5. Selecciona **Local**, activa modo avión y escribe un mensaje.
+2. Instala el APK en un equipo Android 9 o superior, de 64 bits (ARM64 o x86-64). Android puede pedir permiso para instalar aplicaciones de esa fuente.
+3. Abre Nexus Offline y toca **Preparar Nexus** con una conexión Wi-Fi.
+4. Espera a que termine la descarga recomendada (343 MB) o de mayor capacidad (977 MB). La integridad se comprueba antes de guardarlo.
+5. Activa modo avión y escribe un mensaje. Nexus elige automáticamente el motor disponible.
 
-> El modelo local de esta versión es compacto y puede responder con menos precisión que los modelos grandes. La descarga inicial, el registro y la IA en línea sí requieren Internet. Para ahorrar batería, deja CPU y el modo de respuestas breves activados.
+> Los modelos locales tienen un tamaño reducido y puede responder con menos precisión que los modelos grandes. La descarga inicial, el registro y la IA en línea sí requieren Internet. Para ahorrar batería, deja CPU y el modo de respuestas breves activados.
+
+<a id="conexiones"></a>
+
+## Conexiones
+
+La aplicación mantiene una sola identidad: Nexus. En Configuración > Administrar conexiones puedes introducir tus claves personales de los servicios opcionales: Conexión 1 ([Google AI Studio](https://aistudio.google.com/apikey)), Conexión 2 ([Groq](https://console.groq.com/keys)) y Conexión 3 ([OpenRouter](https://openrouter.ai/keys)). Solo con consentimiento y red disponible se utilizan estas conexiones, en ese orden; si no están disponibles, Nexus usa el modelo descargado. No compartas las claves ni habilites un plan de pago si deseas mantener el proyecto gratuito.
 
 ## 🧩 Arquitectura
 
@@ -47,7 +53,7 @@ flowchart TD
 ```
 
 - **Interfaz:** Kotlin y componentes nativos de Android.
-- **Inferencia:** motor LiteRT-LM, con un modelo INT4 descargable de 0.6B parámetros para equilibrar capacidad, memoria y consumo.
+- **Inferencia:** motor [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), con dos modelos Qwen3 INT4 reales, de 0.6B y 1.7B parámetros. Se elige según memoria disponible.
 - **Almacenamiento:** historial local independiente por cuenta; la sincronización en la nube se activa voluntariamente.
 - **Distribución:** APK firmado, con paquete `com.nexusoffline.app` y actualizaciones desde Releases.
 - **Infraestructura:** Firebase en el proyecto independiente `nexus-offline-ec`, sin funciones de pago ni servidor de inferencia propio.
@@ -78,7 +84,7 @@ Necesitas Android Studio o Android SDK 36, JDK 17/21 y Gradle Wrapper.
 ./gradlew :app:assembleDebug
 ```
 
-Para generar una actualización de producción, firmar con el **mismo certificado** de la versión anterior. La llave de firma debe permanecer fuera del repositorio. La aplicación consulta versiones publicadas en GitHub; Android exige confirmar la instalación de un APK nuevo.
+Para generar una actualización de producción, firmar con el **mismo certificado**. Desde v0.2.0, la firma se conserva mediante secretos restringidos de GitHub Actions y el flujo manual de publicación. Si instalaste v0.1.0, exporta o sincroniza tus conversaciones antes de reinstalar una sola vez, ya que el certificado de aquella primera versión no se conservó. La llave de firma debe permanecer fuera del repositorio. La aplicación consulta versiones publicadas en GitHub; Android exige confirmar la instalación de un APK nuevo.
 
 Para las reglas de Firebase, usar únicamente el proyecto independiente:
 
@@ -104,7 +110,7 @@ database.rules.json    Reglas privadas de Realtime Database
 
 Las versiones disponibles se publican en [Releases](https://github.com/Josxe155/Nexus-Offline/releases). El modelo local se obtiene de su repositorio original con revisión y SHA-256 fijados. No se distribuyen pesos, claves privadas, ni credenciales en GitHub.
 
-Los créditos y condiciones de LiteRT-LM y del modelo se incluyen en los [avisos de terceros](app/src/main/assets/licenses/) y en el catálogo de modelos. El motor y modelo utilizados respetan sus licencias Apache 2.0. Nexus Offline no es una aplicación oficial de sus desarrolladores.
+Los créditos y condiciones de LiteRT-LM y de los modelos se incluyen en los [avisos de terceros](app/src/main/assets/licenses/) y en el catálogo de modelos. El motor y modelo utilizados respetan sus licencias Apache 2.0. Nexus Offline no es una aplicación oficial de sus desarrolladores.
 
 ---
 
