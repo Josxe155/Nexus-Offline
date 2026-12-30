@@ -9,7 +9,7 @@ android {
     if (!keyPath.isNullOrBlank() && !keyPassword.isNullOrBlank()) {
         signingConfigs { create("nexusRelease") { storeFile = file(keyPath); storePassword = keyPassword; keyAlias = "nexus-offline"; this.keyPassword = keyPassword } }
     }
-    buildTypes { release { isMinifyEnabled = false; signingConfigs.findByName("nexusRelease")?.let { signingConfig = it } } }
+    buildTypes { debug { signingConfigs.findByName("nexusRelease")?.let { signingConfig = it } }; release { isMinifyEnabled = false; signingConfigs.findByName("nexusRelease")?.let { signingConfig = it } } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     packaging { jniLibs { useLegacyPackaging = true }; resources { excludes += setOf("META-INF/DEPENDENCIES","META-INF/LICENSE.md","META-INF/LICENSE-notice.md","META-INF/NOTICE.md") } }
 }
