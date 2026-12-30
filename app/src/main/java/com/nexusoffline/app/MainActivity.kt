@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var downloadAction:TextView
     private var visible=false
     private var wakeReply=false
+    private var waking=false
     private var speaking=false
     private var firstPreparationDialog:AlertDialog?=null
     private var updateInProgress=false
@@ -260,8 +261,7 @@ class MainActivity : Activity() {
         if(local.installed()){toast("Nexus ya está preparado.");return}
         val state=ModelDownloadService.snapshot(this)
         if(state.active){
-            AlertDialog.Builder(this).setTitle("Preparando Nexus").setMessage("${state.message}
-${state.percent}% · puedes seguir usando tu teléfono.")
+            AlertDialog.Builder(this).setTitle("Preparando Nexus").setMessage("${state.message}\n${state.percent}% · puedes seguir usando tu teléfono.")
                 .setNegativeButton("Cerrar",null).setPositiveButton("Pausar"){_,_->ModelDownloadService.pause(this);refreshDownloadBanner()}.show();return
         }
         val remaining=((state.total-state.bytes).coerceAtLeast(0)/1_000_000)
@@ -312,7 +312,7 @@ ${state.percent}% · puedes seguir usando tu teléfono.")
         if(visible&&WakeWordService.start(this))toast("Preparando Hey Nexus…")else toast("No se pudo iniciar la escucha.")
     }
     private fun rearmWake(){
-        if(visible&&!busy&&!recording&&!speaking&&local.installed()&&WakeWordService.isEnabled(this)&&!WakeWordService.isActive()&&!WakeWordService.hasPendingActivation(this)){
+        if(visible&&!busy&&!recording&&!speaking&&!waking&&local.installed()&&WakeWordService.isEnabled(this)&&!WakeWordService.isActive()&&!WakeWordService.hasPendingActivation(this)){
             runCatching{WakeWordService.start(this)}
         }
     }
@@ -320,7 +320,8 @@ ${state.percent}% · puedes seguir usando tu teléfono.")
         if(!visible||busy||recording||speaking||!WakeWordService.hasPendingActivation(this))return false
         if(!WakeWordService.consumeActivation(this))return false
         if(!local.installed()){prepareDialog();return true}
-        root.postDelayed({if(visible&&!busy&&!recording)dictate(true)},400)
+        waking=true
+        root.postDelayed({waking=false;if(visible&&!busy&&!recording)dictate(true)},400)
         return true
     }
     private fun notifyResponseReady(){

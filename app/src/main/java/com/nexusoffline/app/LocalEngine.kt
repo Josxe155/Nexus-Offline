@@ -67,23 +67,27 @@ class LocalEngine(private val context: Context) {
     }
     private val instruction="Eres Nexus, un asistente personal. Responde directamente a la pregunta, con información fiable y en el idioma del usuario. Sé natural, claro, respetuoso y útil. Si no conoces un dato, reconoce la incertidumbre. Para una pregunta breve, responde de manera breve. No inventes datos personales ni explicaciones. Si no puedes realizar una acción externa, dilo."
     suspend fun answer(history:List<Turn>, image:ByteArray?=null, onChunk:(String)->Unit):String=withContext(Dispatchers.IO){
-        ensureEngine(if(image==null)"text" else "image");val last=history.last();val cap=capacity()
+        val cap=capacity()
+        try {
+        ensureEngine(if(image==null)"text" else "image");val last=history.last()
         val prompt=if(image==null)Contents.of(last.text.take(if(cap.compact)1100 else 2400))else Contents.of(Content.ImageBytes(image),Content.Text(last.text.take(if(cap.compact)600 else 2000)))
         val cfg=ConversationConfig(systemInstruction=Contents.of(instruction),initialMessages=earlier(history),samplerConfig=SamplerConfig(topK=40,topP=0.92,temperature=0.5),automaticToolCalling=false,maxOutputToken=cap.responseTokens,thinkingConfig=ThinkingConfig(enableThinking=false))
         val result=StringBuilder()
         engine!!.createConversation(cfg).use{c->conversation=c;try{c.sendMessageAsync(prompt).collect{chunk->ensureActive();val t=chunk.contents.contents.filterIsInstance<Content.Text>().joinToString(""){it.text};if(t.isNotEmpty()){result.append(t);onChunk(result.toString())}}}finally{conversation=null}}
         val text=result.toString().trim()
-        if(cap.compact)close()
         text.ifBlank{error("No pude completar la respuesta.")}
+        } finally { if(cap.compact)close() }
     }
     suspend fun transcribe(wav:ByteArray):String=withContext(Dispatchers.IO){
+        val compact=capacity().compact
+        try {
         ensureEngine("audio")
         val cfg=ConversationConfig(systemInstruction=Contents.of("Transcribe fielmente el audio. Devuelve únicamente las palabras escuchadas, sin introducción ni comentarios. Si no es inteligible, devuelve vacío."),samplerConfig=SamplerConfig(topK=10,topP=0.8,temperature=0.1),automaticToolCalling=false,maxOutputToken=180,thinkingConfig=ThinkingConfig(enableThinking=false))
         val result=StringBuilder()
         engine!!.createConversation(cfg).use{c->conversation=c;try{c.sendMessageAsync(Contents.of(Content.AudioBytes(wav),Content.Text("Transcribe este audio en su idioma original."))).collect{chunk->ensureActive();result.append(chunk.contents.contents.filterIsInstance<Content.Text>().joinToString(""){it.text})}}finally{conversation=null}}
         val text=result.toString().trim()
-        if(capacity().compact)close()
         text
+        } finally { if(compact)close() }
     }
     fun stop(){runCatching{conversation?.cancelProcess()}}
     fun close(){stop();runCatching{engine?.close()};engine=null;engineMode=""}
