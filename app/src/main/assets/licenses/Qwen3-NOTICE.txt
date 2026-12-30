@@ -1,8 +1,0 @@
-Optional local models: Qwen3-0.6B and Qwen3-1.7B.
-Copyright Alibaba Cloud Qwen team and respective contributors.
-Upstream project: https://github.com/QwenLM/Qwen3
-Models are downloaded by the user from LiteRT Community's pinned conversions:
-https://huggingface.co/litert-community/Qwen3-0.6B
-https://huggingface.co/litert-community/Qwen3-1.7B
-License: Apache License, Version 2.0 (see LiteRT-LM-LICENSE.txt for the license text).
-Nexus Offline is independent; no affiliation or endorsement is claimed.

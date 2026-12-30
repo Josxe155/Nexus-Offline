@@ -1,0 +1,5 @@
+Optional downloadable Gemma 4 E2B IT model:
+https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm
+Model source: https://huggingface.co/google/gemma-4-E2B-it
+Apache License 2.0. See LiteRT-LM-LICENSE.txt.
+Nexus Offline is independent of model and engine developers.
