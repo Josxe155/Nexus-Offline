@@ -51,15 +51,15 @@ class LocalEngine(private val context: Context) {
         return DeviceCapacity(info.totalMem, info.availMem, info.lowMemory, Build.SUPPORTED_64_BIT_ABIS.any { it == "arm64-v8a" || it == "x86_64" })
     }
     private fun file(model: LocalModel) = File(dir, model.file)
-    fun installed(model: LocalModel) = file(model).isFile && file(model).length() == model.size
-    fun installedIds() = ModelCatalog.all.filter(::installed).map { it.id }.toSet()
+    fun installed(model: LocalModel): Boolean = file(model).isFile && file(model).length() == model.size
+    fun installedIds(): Set<String> = ModelCatalog.all.filter { installed(it) }.map { it.id }.toSet()
     fun best(): LocalModel? {
         val cap = capacity()
         val loaded = ModelCatalog.all.firstOrNull { it.id == loadedId && installed(it) }
         if (engine != null && loaded != null && !cap.lowMemory) return loaded
         return ModelCatalog.best(cap, installedIds())
     }
-    fun installed() = installedIds().isNotEmpty()
+    fun installed(): Boolean = installedIds().isNotEmpty()
     fun freeBytes() = dir.usableSpace
     fun cancelDownload() { downloadCancelled = true; activeConnection?.disconnect() }
     private fun digest(file: File): String {
