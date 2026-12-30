@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version del APK (ej. 0.2.0)"
+        description: "Version del APK (ej. 5.0)"
         required: true
         type: string
       publish:
@@ -49,7 +49,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]
           test -n "$KEYSTORE_B64" && test -n "$NEXUS_SIGN_PASSWORD"
           umask 077
           export NEXUS_KEYSTORE="$RUNNER_TEMP/nexus-offline.p12"

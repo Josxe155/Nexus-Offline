@@ -3,7 +3,7 @@ android {
     namespace = "com.nexusoffline.app"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
-    defaultConfig { applicationId = "com.nexusoffline.app"; minSdk = 28; targetSdk = 35; versionCode = 3; versionName = "0.3.0"; ndk { abiFilters += listOf("arm64-v8a", "x86_64") }; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.nexusoffline.app"; minSdk = 28; targetSdk = 35; versionCode = 500; versionName = "5.0"; ndk { abiFilters += listOf("arm64-v8a", "x86_64") }; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     val keyPath = System.getenv("NEXUS_KEYSTORE")
     val keyPassword = System.getenv("NEXUS_SIGN_PASSWORD")
     if (!keyPath.isNullOrBlank() && !keyPassword.isNullOrBlank()) {
@@ -16,6 +16,8 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")
+    implementation("com.alphacephei:vosk-android:0.3.75")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation(platform("com.google.firebase:firebase-bom:34.7.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("androidx.core:core-ktx:1.16.0")

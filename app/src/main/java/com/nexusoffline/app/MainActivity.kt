@@ -4,6 +4,10 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.*
@@ -22,6 +26,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.core.content.ContextCompat
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -59,7 +65,6 @@ class MainActivity : Activity() {
     private var chats = mutableListOf<Chat>()
     private var active = ""
     private var busy = false
-    private var downloading = false
     private var currentJob: Job? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -72,8 +77,24 @@ class MainActivity : Activity() {
     private var lastScroll = 0L
     private var pendingUpdate: File? = null
     private var checkingUpdate = false
-    private var progressPercent = 0
-    private var progressLabel: TextView? = null
+    private lateinit var downloadBanner:LinearLayout
+    private lateinit var downloadLabel:TextView
+    private lateinit var downloadProgress:ProgressBar
+    private lateinit var downloadAction:TextView
+    private var visible=false
+    private var wakeReply=false
+    private var speaking=false
+    private var firstPreparationDialog:AlertDialog?=null
+    private var updateInProgress=false
+    private var receiverRegistered=false
+    private var lastDownloaded=false
+    private var pendingWakePermission=false
+    private val downloadListener=SharedPreferences.OnSharedPreferenceChangeListener{_,key->
+        if(key=="state"||key=="bytes"||key=="message")runOnUiThread{refreshDownloadBanner()}
+    }
+    private val wakeReceiver=object:BroadcastReceiver(){
+        override fun onReceive(context:Context?,intent:Intent?){if(intent?.action==WakeWordService.ACTION_ACTIVATED&&visible)handleWake()}
+    }
     private var partialText: TextView? = null
     private var historyList: LinearLayout? = null
     private lateinit var root: LinearLayout
@@ -124,10 +145,39 @@ class MainActivity : Activity() {
         state?.getString("active")?.takeIf{id->chats.any{it.id==id&&!it.deleted}}?.let{active=it};build(state?.getString("draft").orEmpty())
         cloud.observe{uid,mail-> if(uid!=account){if(busy){local.stop();currentJob?.cancel()};account=uid;email=mail;loadChats();render()}else email=mail}
         tts=TextToSpeech(this){code->ttsReady=code==TextToSpeech.SUCCESS}
+        tts?.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
+            override fun onStart(id:String?){}
+            override fun onDone(id:String?){runOnUiThread{speaking=false;rearmWake()}}
+            @Deprecated("Deprecated in Java") override fun onError(id:String?){runOnUiThread{speaking=false;rearmWake()}}
+        })
+        getSharedPreferences(ModelDownloadService.PREFS,MODE_PRIVATE).registerOnSharedPreferenceChangeListener(downloadListener)
+        val filter=IntentFilter().apply{addAction(WakeWordService.ACTION_ACTIVATED);addAction(WakeWordService.ACTION_STATE_CHANGED)}
+        ContextCompat.registerReceiver(this,wakeReceiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED);receiverRegistered=true
+
     }
     override fun onSaveInstanceState(out:Bundle){out.putString("active",active);if(::input.isInitialized)out.putString("draft",input.text.toString());super.onSaveInstanceState(out)}
     override fun onConfigurationChanged(newConfig:Configuration){super.onConfigurationChanged(newConfig);val draftText=if(::input.isInitialized)input.text.toString()else"";drawer?.dismiss();build(draftText)}
-    override fun onResume(){super.onResume();val file=pendingUpdate;if(file!=null&&packageManager.canRequestPackageInstalls()){pendingUpdate=null;startActivity(Updates(this).install(file));return};if(online()&&::prefs.isInitialized&&System.currentTimeMillis()-prefs.getLong("last_update_check",0)>86400000L){prefs.edit().putLong("last_update_check",System.currentTimeMillis()).apply();checkUpdates(true)}}
+    override fun onResume(){
+        super.onResume();visible=true;UpdateUiState.visible=true
+        refreshDownloadBanner()
+        if(prefs.getBoolean("await_install_permission",false)&&packageManager.canRequestPackageInstalls()){
+            prefs.edit().remove("await_install_permission").apply()
+            val file=File(cacheDir,"updates/nexus-offline.apk")
+            if(file.isFile)beginInstall(file)
+        }
+        getSharedPreferences(UpdateInstallReceiver.PREFS,MODE_PRIVATE).let{p->
+            p.getString("status",null)?.let{status->if(status!="Preparando la instalación…"){toast(status);p.edit().remove("status").apply()}}
+        }
+        if(!local.installed()&&!prefs.getBoolean("first_preparation_seen_v5",false)&&!ModelDownloadService.snapshot(this).active){
+            root.post{if(visible&&!local.installed())prepareDialog(true)}
+        }else if(local.installed()&&online()&&System.currentTimeMillis()-prefs.getLong("last_update_check",0)>86400000L){
+            prefs.edit().putLong("last_update_check",System.currentTimeMillis()).apply();checkUpdates(true)
+        }
+        if(!handleWake())rearmWake()
+    }
+    override fun onPause(){visible=false;UpdateUiState.visible=false;super.onPause()}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if(visible)handleWake()}
+
 
     private fun build(draftText:String="") {
         typingAnimation?.cancel();historyList=null
@@ -142,17 +192,21 @@ class MainActivity : Activity() {
         val header=row();if(!wide){header.addView(icon(R.drawable.ic_menu,"Conversaciones"){showDrawer()},lp(dp(48),dp(48)));gap(header,8)}
 
         val titles=col();topTitle=label("Nexus",21f,textColor,true).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END};titles.addView(topTitle);header.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
-        header.addView(icon(R.drawable.ic_plus,"Nueva conversación"){newConversation()},lp(dp(48),dp(48)));gap(header,5);header.addView(icon(R.drawable.ic_person,"Mi cuenta"){accountDialog()},lp(dp(48),dp(48)));page.addView(header);gap(page,10)
+        header.addView(icon(R.drawable.ic_plus,"Nueva conversación"){newConversation()},lp(dp(48),dp(48)));gap(header,5);header.addView(icon(R.drawable.ic_more,"Más opciones"){toolMenu()},lp(dp(48),dp(48)));page.addView(header);gap(page,10)
+        downloadBanner=col().apply{background=shape(surface,20,border);setPadding(dp(13),dp(10),dp(13),dp(10))}
+        downloadLabel=label("",14f,textColor,true);downloadProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progressTintList=ColorStateList.valueOf(accent)}
+        downloadBanner.addView(downloadLabel);gap(downloadBanner,7);downloadBanner.addView(downloadProgress,lp(-1,dp(6)));gap(downloadBanner,7)
+        downloadAction=action("Preparar Nexus"){prepareDialog()};downloadBanner.addView(downloadAction,lp());page.addView(downloadBanner,lp())
         transcript=ScrollView(this).apply{setFillViewport(true);isVerticalScrollBarEnabled=false;clipToPadding=false};messages=col().apply{setPadding(dp(3),dp(6),dp(3),dp(14));clipToPadding=false};transcript.addView(messages,ViewGroup.LayoutParams(-1,-2));page.addView(transcript,LinearLayout.LayoutParams(-1,0,1f))
         val box=row().apply{background=shape(surface,26,border);setPadding(dp(5),dp(4),dp(5),dp(4));gravity=Gravity.BOTTOM}
         box.addView(icon(R.drawable.ic_plus,"Adjuntar imagen",background=false){attachImage()},lp(dp(44),dp(48)))
         input=EditText(this).apply{hint="Pregunta a Nexus";setHintTextColor(muted);setTextColor(textColor);textSize=16f;background=null;setPadding(dp(5),dp(10),dp(5),dp(10));maxLines=6;minimumHeight=dp(48);inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE;imeOptions=EditorInfo.IME_ACTION_SEND;setText(draftText);setOnEditorActionListener{_,id,_->if(id==EditorInfo.IME_ACTION_SEND&&!busy){sendMessage();true}else false}}
-        box.addView(input,LinearLayout.LayoutParams(0,-2,1f));box.addView(icon(R.drawable.ic_mic,"Dictar mensaje",background=false){dictate()},lp(dp(44),dp(48)));send=icon(if(busy)R.drawable.ic_stop else R.drawable.ic_send,if(busy)"Detener respuesta" else "Enviar mensaje",true){if(busy){local.stop();currentJob?.cancel()}else sendMessage()};box.addView(send,lp(dp(48),dp(48)));page.addView(box);render(false)
+        box.addView(input,LinearLayout.LayoutParams(0,-2,1f));box.addView(icon(R.drawable.ic_mic,"Dictar mensaje",background=false){dictate()},lp(dp(44),dp(48)));send=icon(if(busy)R.drawable.ic_stop else R.drawable.ic_send,if(busy)"Detener respuesta" else "Enviar mensaje",true){if(busy){local.stop();currentJob?.cancel()}else sendMessage()};box.addView(send,lp(dp(48),dp(48)));page.addView(box);render(false);refreshDownloadBanner()
     }
     private fun welcome():View=col().apply{
         gravity=Gravity.CENTER_HORIZONTAL;setPadding(dp(10),dp(10),dp(10),dp(20))
         addView(label("¿En qué puedo ayudarte?",27f,textColor,true).apply{gravity=Gravity.CENTER});gap(this,12)
-        if(!local.installed()){addView(action("Comenzar",true){prepareDialog()},lp());gap(this,8)}
+        if(!local.installed()){addView(label("Prepara Nexus para empezar",15f,muted).apply{gravity=Gravity.CENTER})}
         else addView(label("Lo que tú necesites.",15f,muted).apply{gravity=Gravity.CENTER})
     }
     private fun render(animate:Boolean=false){if(!::messages.isInitialized)return;typingAnimation?.cancel();partialText=null;messages.removeAllViews();val c=current();topTitle.text="Nexus";if(c.turns.isEmpty()&&!busy){messages.gravity=Gravity.CENTER_VERTICAL;messages.addView(welcome(),lp())}else{messages.gravity=Gravity.TOP;c.turns.forEachIndexed{i,t->addBubble(t,i==c.turns.lastIndex,animate&&i==c.turns.lastIndex)};if(busy)addTyping()};send.setImageResource(if(busy)R.drawable.ic_stop else R.drawable.ic_send);send.contentDescription=if(busy)"Detener respuesta" else "Enviar mensaje";historyList?.let{fillHistory(it,"")};scrollEnd()}
@@ -165,37 +219,116 @@ class MainActivity : Activity() {
     private fun share(s:String){startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,s),"Compartir"))}
     private fun hideKeyboard(){(getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken,0)}
 
-    private fun sendMessage(){if(busy||recording)return;val prompt=input.text.toString().trim().ifBlank{if(imagePending)"Describe esta imagen." else ""};if(prompt.isBlank())return;if(!local.ready()){if(!local.installed())prepareDialog() else toast("Cierra otras aplicaciones para liberar memoria.");return};val old=current();val next=old.copy(title=if(old.turns.isEmpty())prompt.take(54)else old.title,turns=old.turns+Turn("user",if(imagePending)"🖼 "+prompt else prompt),updatedAt=System.currentTimeMillis());save(next);input.text.clear();hideKeyboard();val image=imageBytes;imageBytes=null;imagePending=false;input.hint="Pregunta a Nexus";answer(next,image)}
-    private fun regenerate(){if(busy)return;val c=current();if(c.turns.lastOrNull()?.role!="assistant")return;val n=c.copy(turns=c.turns.dropLast(1),updatedAt=System.currentTimeMillis());if(n.turns.lastOrNull()?.role!="user")return;if(!local.ready()){if(!local.installed())prepareDialog() else toast("No hay suficiente memoria disponible.");return};save(n);answer(n)}
-    private fun answer(next:Chat,image:ByteArray?=null){busy=true;partial="";render(true);val origin=keyScope();currentJob=scope.launch{try{
-        val result=local.answer(next.turns,image){chunk->scope.launch{if(active==next.id&&keyScope()==origin&&busy)updatePartial(chunk)}}
-        if(keyScope()==origin)save(next.copy(turns=next.turns+Turn("assistant",result),updatedAt=System.currentTimeMillis()))
+    private fun sendMessage(){if(busy||recording)return;val prompt=input.text.toString().trim().ifBlank{if(imagePending)"Describe esta imagen." else ""};if(prompt.isBlank())return;if(!local.installed()){prepareDialog();return};val old=current();val next=old.copy(title=if(old.turns.isEmpty())prompt.take(54)else old.title,turns=old.turns+Turn("user",if(imagePending)"🖼 "+prompt else prompt),updatedAt=System.currentTimeMillis());save(next);input.text.clear();hideKeyboard();val image=imageBytes;imageBytes=null;imagePending=false;input.hint="Pregunta a Nexus";answer(next,image)}
+    private fun regenerate(){if(busy)return;val c=current();if(c.turns.lastOrNull()?.role!="assistant")return;val n=c.copy(turns=c.turns.dropLast(1),updatedAt=System.currentTimeMillis());if(n.turns.lastOrNull()?.role!="user")return;if(!local.installed()){prepareDialog();return};save(n);answer(n)}
+    private fun answer(next:Chat,image:ByteArray?=null){busy=true;partial="";WakeWordService.pauseForConversation(this);render(true);val origin=keyScope();val voiced=wakeReply;wakeReply=false;var spoken:String?=null;currentJob=scope.launch{try{
+        delay(300);val result=local.answer(next.turns,image){chunk->scope.launch{if(active==next.id&&keyScope()==origin&&busy)updatePartial(chunk)}}
+        if(keyScope()==origin){save(next.copy(turns=next.turns+Turn("assistant",result),updatedAt=System.currentTimeMillis()));if(voiced)spoken=result;if(!visible)notifyResponseReady()}
     }catch(_:CancellationException){if(keyScope()==origin&&partial.isNotBlank())save(next.copy(turns=next.turns+Turn("assistant",partial),updatedAt=System.currentTimeMillis()))}
-    catch(_:Exception){toast("No pude completar la respuesta. Libera memoria o inténtalo de nuevo.")}
-    finally{busy=false;partial="";render(true)}}}
+    catch(e:Exception){toast(e.message?.takeIf{it.startsWith("Nexus necesita")} ?: "No pude completar la respuesta. Libera memoria o inténtalo de nuevo.")}
+    finally{busy=false;partial="";render(true);if(spoken!=null&&visible)speak(spoken!!)else rearmWake()}}}
 
     private fun newConversation(){if(busy||recording){toast("Detén la respuesta antes de cambiar de conversación.");return};imageBytes=null;imagePending=false;input.hint="Pregunta a Nexus";val c=Chat();chats.add(0,c);active=c.id;save();drawer?.dismiss();render(true)}
     private fun selectChat(id:String, dialog:Dialog?){if(busy||recording){toast("Termina la respuesta primero.");return};imageBytes=null;imagePending=false;input.hint="Pregunta a Nexus";active=id;dialog?.dismiss();render(false)}
     private fun showDrawer(){drawer?.dismiss();val dialog=Dialog(this);drawer=dialog;dialog.setContentView(historyPanel(dialog,false));dialog.window?.apply{setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT));setGravity(Gravity.START or Gravity.TOP);addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);setDimAmount(.55f)};dialog.show();dialog.window?.setLayout(minOf(dp(330),resources.displayMetrics.widthPixels-dp(48)),-1);dialog.window?.decorView?.let{it.translationX=-dp(100).toFloat();it.animate().translationX(0f).setDuration(180).start()};dialog.setOnDismissListener{if(drawer===dialog)drawer=null}}
-    private fun historyPanel(dialog:Dialog?,persistent:Boolean):View=col().apply{setBackgroundColor(surface);setPadding(dp(15),dp(18),dp(15),dp(12));val header=row();header.addView(ImageView(this@MainActivity).apply{setImageResource(R.drawable.nexus_mark)},lp(dp(40),dp(40)));gap(header,9);header.addView(label("Nexus",21f,textColor,true),LinearLayout.LayoutParams(0,-2,1f));if(!persistent)header.addView(icon(R.drawable.ic_close,"Cerrar menú",background=false){dialog?.dismiss()},lp(dp(48),dp(48)));addView(header);gap(this,18);addView(action("Nueva conversación",true){newConversation();dialog?.dismiss()});gap(this,12);val search=editField("Buscar conversaciones").apply{maxLines=1;setSingleLine(true)};addView(search,lp());gap(this,12);addView(label("Conversaciones",12f,muted,true));gap(this,7);val list=col();val sc=ScrollView(this@MainActivity).apply{addView(list)};addView(sc,LinearLayout.LayoutParams(-1,0,1f));if(persistent)historyList=list;fillHistory(list,"",dialog);search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){fillHistory(list,s.toString(),dialog)};override fun afterTextChanged(s:Editable?){}});gap(this,8);addView(entry(email?:"Iniciar sesión",null,R.drawable.ic_person){dialog?.dismiss();accountDialog()});gap(this,5)}
+    private fun historyPanel(dialog:Dialog?,persistent:Boolean):View=col().apply{setBackgroundColor(surface);setPadding(dp(15),dp(18),dp(15),dp(12));val header=row();header.addView(ImageView(this@MainActivity).apply{setImageResource(R.drawable.nexus_mark)},lp(dp(40),dp(40)));gap(header,9);header.addView(label("Nexus",21f,textColor,true),LinearLayout.LayoutParams(0,-2,1f));if(!persistent)header.addView(icon(R.drawable.ic_close,"Cerrar menú",background=false){dialog?.dismiss()},lp(dp(48),dp(48)));addView(header);gap(this,18);addView(action("Nueva conversación",true){newConversation();dialog?.dismiss()});gap(this,12);val search=editField("Buscar conversaciones").apply{maxLines=1;setSingleLine(true)};addView(search,lp());gap(this,12);addView(label("Conversaciones",12f,muted,true));gap(this,7);val list=col();val sc=ScrollView(this@MainActivity).apply{addView(list)};addView(sc,LinearLayout.LayoutParams(-1,0,1f));if(persistent)historyList=list;fillHistory(list,"",dialog);search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){fillHistory(list,s.toString(),dialog)};override fun afterTextChanged(s:Editable?){}});gap(this,8);addView(entry(email?:"Iniciar sesión",null,R.drawable.ic_person){dialog?.dismiss();accountDialog()});gap(this,5);addView(entry("Más opciones",null,R.drawable.ic_more){dialog?.dismiss();toolMenu()});gap(this,5)}
     private fun fillHistory(list:LinearLayout,query:String,dialog:Dialog?=null){list.removeAllViews();chats.filter{!it.deleted&&(query.isBlank()||it.title.contains(query,true)||it.turns.any{t->t.text.contains(query,true)})}.sortedByDescending{it.updatedAt}.forEach{c->val item=row().apply{background=ripple(if(c.id==active)surfaceHigh else surface,15);setPadding(dp(10),dp(3),dp(2),dp(3));minimumHeight=dp(47)};val title=label(c.title,14f).apply{maxLines=1;ellipsize=TextUtils.TruncateAt.END;setOnClickListener{selectChat(c.id,dialog)};isClickable=true;isFocusable=true;setPadding(0,dp(12),0,dp(12))};item.addView(title,LinearLayout.LayoutParams(0,-2,1f));item.addView(icon(R.drawable.ic_more,"Opciones de conversación",background=false){chatOptions(c,dialog)},lp(dp(40),dp(44)));item.setOnClickListener{selectChat(c.id,dialog)};list.addView(item);gap(list,3)}}
     private fun chatOptions(c:Chat,dialog:Dialog?){AlertDialog.Builder(this).setTitle(c.title).setItems(arrayOf("Cambiar nombre","Compartir conversación","Eliminar conversación")){_,i->when(i){0->{if(busy)return@setItems;val edit=editField("Nombre").apply{setText(c.title)};AlertDialog.Builder(this).setTitle("Cambiar nombre").setView(edit).setNegativeButton("Cancelar",null).setPositiveButton("Guardar"){_,_->val name=edit.text.toString().trim().take(120);if(name.isNotBlank()){save(c.copy(title=name,updatedAt=System.currentTimeMillis()));dialog?.dismiss();render()}}.show()};1->share(c.turns.joinToString("\n\n"){(if(it.role=="user")"Tú"else "Nexus")+": "+it.text});2->{if(busy)return@setItems;AlertDialog.Builder(this).setMessage("¿Eliminar esta conversación?").setNegativeButton("Cancelar",null).setPositiveButton("Eliminar"){_,_->save(c.copy(deleted=true,turns=emptyList(),updatedAt=System.currentTimeMillis()));if(active==c.id)newConversation()else{dialog?.dismiss();render()}}.show()}}}.show()}
 
-    private fun prepareDialog(){
-        if(downloading){AlertDialog.Builder(this).setTitle("Preparando Nexus").setMessage("$progressPercent %").setNegativeButton("Cerrar",null).setPositiveButton("Cancelar descarga"){_,_->local.cancelDownload()}.show();return}
-        if(local.installed()){toast("Nexus ya está preparado.");return}
-        if(!local.capacity().supported){toast("Este teléfono necesita más memoria para ejecutar Nexus.");return}
-        if(!online()){toast("Conéctate una vez para preparar Nexus.");return}
-        AlertDialog.Builder(this).setTitle("Prepara Nexus").setMessage("Descarga única de 2,48 GB. Usa Wi-Fi; después podrás conversar sin conexión.").setNegativeButton("Ahora no",null).setPositiveButton("Comenzar"){_,_->performDownload()}.show()
+    private fun refreshDownloadBanner(){
+        if(!::downloadBanner.isInitialized)return
+        val installed=local.installed();val state=ModelDownloadService.snapshot(this)
+        downloadBanner.visibility=if(installed)View.GONE else View.VISIBLE
+        if(!installed){
+            downloadLabel.text=when(state.state){
+                ModelDownloadService.STATE_DOWNLOADING->"Preparando Nexus · ${state.percent}%"
+                ModelDownloadService.STATE_WAITING_WIFI->"Esperando una conexión Wi-Fi"
+                ModelDownloadService.STATE_VERIFYING->"Comprobando la descarga…"
+                ModelDownloadService.STATE_PAUSED->"Descarga pausada · ${state.percent}%"
+                ModelDownloadService.STATE_ERROR->state.message.ifBlank{"No se completó la descarga"}
+                else->"Prepara Nexus una sola vez"
+            }
+            downloadProgress.progress=state.percent
+            downloadProgress.visibility=if(state.bytes>0||state.active)View.VISIBLE else View.GONE
+            downloadAction.text=if(state.active)"Ver descarga" else if(state.bytes>0)"Continuar descarga" else "Comenzar"
+        }
+        if(installed&&!lastDownloaded){lastDownloaded=true;if(::messages.isInitialized&&!busy)render()}
+        if(!installed)lastDownloaded=false
     }
-    private fun performDownload(){
-        downloading=true;progressPercent=0;val body=col().apply{setPadding(dp(20),dp(18),dp(20),dp(20))}
-        val info=label("Preparando Nexus… 0 %",15f);val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100;progressTintList=ColorStateList.valueOf(accent)}
-        body.addView(info);gap(body,12);body.addView(bar,lp(-1,dp(8)))
-        val dialog=AlertDialog.Builder(this).setTitle("Un momento").setView(body).setNegativeButton("Cancelar"){_,_->local.cancelDownload()}.setCancelable(false).create();dialog.show()
-        scope.launch{try{local.download{p->runOnUiThread{progressPercent=p;info.text="Preparando Nexus… $p %";bar.progress=p}};toast("Ya puedes conversar con Nexus.")}
-        catch(_:Exception){toast("No se completó la preparación. Inténtalo de nuevo cuando tengas conexión.")}
-        finally{downloading=false;dialog.dismiss();render()}}
+    private fun prepareDialog(first:Boolean=false){
+        if(firstPreparationDialog?.isShowing==true)return
+        if(local.installed()){toast("Nexus ya está preparado.");return}
+        val state=ModelDownloadService.snapshot(this)
+        if(state.active){
+            AlertDialog.Builder(this).setTitle("Preparando Nexus").setMessage("${state.message}
+${state.percent}% · puedes seguir usando tu teléfono.")
+                .setNegativeButton("Cerrar",null).setPositiveButton("Pausar"){_,_->ModelDownloadService.pause(this);refreshDownloadBanner()}.show();return
+        }
+        val remaining=((state.total-state.bytes).coerceAtLeast(0)/1_000_000)
+        val message="Nexus necesita preparar su inteligencia una sola vez. Faltan ${remaining} MB. Puedes cerrar la aplicación mientras se descarga; el progreso se conservará."
+        firstPreparationDialog=AlertDialog.Builder(this).setTitle(if(first)"Bienvenido a Nexus" else "Prepara Nexus")
+          .setMessage(message)
+          .setNeutralButton("También con datos"){_,_->consentDownload(true)}
+          .setNegativeButton("Ahora no"){_,_->prefs.edit().putBoolean("first_preparation_seen_v5",true).apply()}
+          .setPositiveButton("Descargar por Wi-Fi"){_,_->consentDownload(false)}.create()
+        firstPreparationDialog?.setOnDismissListener{firstPreparationDialog=null}
+        firstPreparationDialog?.show()
+    }
+    private fun consentDownload(metered:Boolean){
+        prefs.edit().putBoolean("first_preparation_seen_v5",true).apply()
+        if(metered){AlertDialog.Builder(this).setTitle("¿Usar datos móviles?").setMessage("La descarga puede consumir hasta 2,48 GB de tu plan.").setNegativeButton("Cancelar",null).setPositiveButton("Permitir"){_,_->startPreparation(true)}.show()}
+        else startPreparation(false)
+    }
+    private fun startPreparation(metered:Boolean){
+        runCatching{ModelDownloadService.start(this,metered)}.onFailure{toast("No se pudo iniciar la descarga. Vuelve a intentarlo.")}
+        refreshDownloadBanner()
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("notifications_explained",false)){
+            prefs.edit().putBoolean("notifications_explained",true).apply();requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),45)
+        }
+    }
+    private fun toolMenu(){
+        val wake=if(WakeWordService.isEnabled(this))"Desactivar Hey Nexus" else "Activar Hey Nexus"
+        AlertDialog.Builder(this).setTitle("Nexus").setItems(arrayOf("Actualizar",wake,"Notificaciones","Mi cuenta","Preparación de Nexus")){_,idx->
+            when(idx){
+                0->checkUpdates()
+                1->toggleWake()
+                2->{val i=Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,packageName);startActivity(i)}
+                3->accountDialog()
+                4->prepareDialog()
+            }
+        }.show()
+    }
+    private fun toggleWake(){
+        if(WakeWordService.isEnabled(this)){WakeWordService.stop(this);toast("Escucha desactivada.");return}
+        if(!local.installed()){prepareDialog();return}
+        AlertDialog.Builder(this).setTitle("Hey Nexus").setMessage("Activa la escucha local de «Hey Nexus» u «OK Nexus». El micrófono seguirá escuchando mientras esté activo; no se guardan ni envían grabaciones. Puedes desactivar la escucha desde Nexus o su notificación. Requiere una preparación de voz adicional de aproximadamente 41 MB por Wi-Fi.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Activar"){_,_->pendingWakePermission=true;requestWakePermission()}.show()
+    }
+    private fun requestWakePermission(){
+        if(!pendingWakePermission)return
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),43);return}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),44);return}
+        pendingWakePermission=false
+        if(visible&&WakeWordService.start(this))toast("Preparando Hey Nexus…")else toast("No se pudo iniciar la escucha.")
+    }
+    private fun rearmWake(){
+        if(visible&&!busy&&!recording&&!speaking&&local.installed()&&WakeWordService.isEnabled(this)&&!WakeWordService.isActive()&&!WakeWordService.hasPendingActivation(this)){
+            runCatching{WakeWordService.start(this)}
+        }
+    }
+    private fun handleWake():Boolean{
+        if(!visible||busy||recording||speaking||!WakeWordService.hasPendingActivation(this))return false
+        if(!WakeWordService.consumeActivation(this))return false
+        if(!local.installed()){prepareDialog();return true}
+        root.postDelayed({if(visible&&!busy&&!recording)dictate(true)},400)
+        return true
+    }
+    private fun notifyResponseReady(){
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return
+        val manager=getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("nexus_responses","Respuestas de Nexus",NotificationManager.IMPORTANCE_DEFAULT))
+        val open=PendingIntent.getActivity(this,615,Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        runCatching{manager.notify(615,Notification.Builder(this,"nexus_responses").setSmallIcon(R.drawable.nexus_mark).setContentTitle("Nexus").setContentText("Tu respuesta está lista.").setContentIntent(open).setAutoCancel(true).build())}
     }
     private fun accountDialog(){
         if(busy||recording){toast("Espera a que termine la respuesta.");return}
@@ -237,23 +370,70 @@ class MainActivity : Activity() {
             catch(_:Exception){toast("No se pudo abrir la imagen.")}}
         }
     }
-    private fun dictate(){
+    private fun dictate(fromWake:Boolean=false){
         if(busy)return;if(recording){recorder?.stop();return}
-        if(!local.installed()){prepareDialog();return};if(!local.ready()){toast("Cierra otras aplicaciones para liberar memoria.");return}
+        if(!local.installed()){prepareDialog();return}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),12);return}
+        WakeWordService.pauseForConversation(this)
         recording=true;val r=LocalRecorder();recorder=r
-        val dialog=AlertDialog.Builder(this).setTitle("Escuchando…").setMessage("Habla de forma natural. Hasta 15 segundos.").setPositiveButton("Listo"){_,_->r.stop()}.setNegativeButton("Cancelar"){_,_->r.stop();recording=false}.setCancelable(false).create()
-        dialog.show();currentJob=scope.launch{try{
+        val d=AlertDialog.Builder(this).setTitle(if(fromWake)"¡Hola! Te escucho"else"Escuchando…").setMessage("Habla de forma natural. Hasta 15 segundos.").setPositiveButton("Listo"){_,_->r.stop()}.setNegativeButton("Cancelar"){_,_->r.stop();recording=false}.setCancelable(false).create()
+        d.show();currentJob=scope.launch{var autoSend=false;try{
+            delay(350);if(!recording)return@launch
             val wav=withContext(Dispatchers.IO){r.record{}}
-            dialog.dismiss();if(!recording)return@launch
+            d.dismiss();if(!recording)return@launch
+            if(!local.ready()){toast("Cierra otras aplicaciones para liberar memoria.");return@launch}
             toast("Preparando tu mensaje…");val words=local.transcribe(wav)
-            if(words.isNotBlank())input.append(words)else toast("No pude entender el audio. Inténtalo de nuevo.")
+            if(words.isNotBlank()){input.append(words);autoSend=fromWake&&visible}else toast("No pude entender el audio. Inténtalo de nuevo.")
         }catch(_:Exception){toast("No pude entender el audio. Inténtalo de nuevo.")}
-        finally{recording=false;recorder=null;dialog.dismiss()}}
+        finally{recording=false;recorder=null;d.dismiss();if(autoSend){wakeReply=true;sendMessage();if(!busy){wakeReply=false;rearmWake()}}else rearmWake()}}
     }
-    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==12&&grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)dictate()}
-    private fun speak(s:String){if(!ttsReady){toast("La voz todavía no está disponible.");return};val voice=tts?.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="es"};if(voice==null){toast("Instala una voz en español en los ajustes del dispositivo.");return};tts?.voice=voice;tts?.speak(s.take(3800),TextToSpeech.QUEUE_FLUSH,null,"nexus-reply")}
-    private fun checkUpdates(quiet:Boolean=false){if(checkingUpdate)return;if(!online()){if(!quiet)toast("Conéctate para buscar actualizaciones.");return};checkingUpdate=true;scope.launch{try{val update=withContext(Dispatchers.IO){Updates(this@MainActivity).check()};if(update==null){if(!quiet)toast("Tu aplicación está actualizada.");return@launch};AlertDialog.Builder(this@MainActivity).setTitle("Nueva versión disponible").setMessage("Descarga ${update.bytes/1024/1024} MB. Se verificará antes de que Android confirme instalarla.").setNegativeButton("Más tarde",null).setPositiveButton("Descargar"){_,_->scope.launch{try{val file=withContext(Dispatchers.IO){Updates(this@MainActivity).download(update)};if(!packageManager.canRequestPackageInstalls()){pendingUpdate=file;startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")));toast("Autoriza la instalación y vuelve a Nexus.")}else startActivity(Updates(this@MainActivity).install(file))}catch(_:Throwable){toast("No se pudo instalar la actualización.")}}}.show()}catch(_:Throwable){if(!quiet)toast("No se pudo comprobar la actualización.")}finally{checkingUpdate=false}}}
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        val granted=grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED
+        when(requestCode){12->if(granted)dictate();43,44->if(granted)requestWakePermission()else{pendingWakePermission=false;toast("La escucha requiere estos permisos.")}}
+    }
+    private fun speak(s:String){
+        if(!ttsReady){toast("La voz todavía no está disponible.");rearmWake();return}
+        val voice=tts?.voices?.firstOrNull{!it.isNetworkConnectionRequired&&it.locale.language=="es"}
+        if(voice==null){toast("Instala una voz en español en los ajustes del dispositivo.");rearmWake();return}
+        WakeWordService.pauseForConversation(this);speaking=true;tts?.voice=voice
+        if(tts?.speak(s.take(3800),TextToSpeech.QUEUE_FLUSH,null,"nexus-reply")!=TextToSpeech.SUCCESS){speaking=false;rearmWake()}
+    }
+    private fun checkUpdates(quiet:Boolean=false){
+        if(checkingUpdate||updateInProgress)return
+        if(!online()){if(!quiet)toast("Conéctate para buscar actualizaciones.");return}
+        checkingUpdate=true;scope.launch{try{
+            val update=withContext(Dispatchers.IO){Updates(this@MainActivity).check()}
+            if(update==null){if(!quiet)toast("Tu aplicación está actualizada.");return@launch}
+            AlertDialog.Builder(this@MainActivity).setTitle("Nexus V${update.version} está disponible")
+                .setMessage("Instala la nueva versión sin borrar tus conversaciones ni volver a descargar el contenido.")
+                .setNegativeButton("Más tarde",null).setPositiveButton("Actualizar"){_,_->performUpdate(update)}.show()
+        }catch(e:Exception){if(!quiet)toast(e.message?:"No se pudo comprobar la actualización.")}
+        finally{checkingUpdate=false}}
+    }
+    private fun performUpdate(update:Release){
+        if(updateInProgress)return
+        updateInProgress=true
+        val body=col().apply{setPadding(dp(20),dp(18),dp(20),dp(18))}
+        val progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100};val text=label("Descargando actualización… 0%",15f)
+        body.addView(text);gap(body,10);body.addView(progress)
+        val dialog=AlertDialog.Builder(this).setTitle("Actualizando Nexus").setView(body).setCancelable(false).create()
+        dialog.show()
+        scope.launch{try{
+            val file=withContext(Dispatchers.IO){Updates(this@MainActivity).download(update){p->runOnUiThread{progress.progress=p;text.text="Descargando actualización… $p%"}}}
+            dialog.dismiss()
+            if(!packageManager.canRequestPackageInstalls()){
+                prefs.edit().putBoolean("await_install_permission",true).apply()
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")))
+                toast("Permite las actualizaciones de Nexus y vuelve a la aplicación.")
+            }else beginInstall(file)
+        }catch(e:Exception){toast(e.message?:"No se pudo descargar la actualización.")}
+        finally{updateInProgress=false;dialog.dismiss()}}
+    }
+    private fun beginInstall(file:File){
+        scope.launch{try{WakeWordService.pauseForConversation(this@MainActivity);withContext(Dispatchers.IO){Updates(this@MainActivity).install(file)}}
+            catch(e:Exception){toast(e.message?:"No se pudo iniciar la instalación.");rearmWake()}}
+    }
     override fun onStop(){super.onStop();recorder?.stop()}
-    override fun onDestroy(){typingAnimation?.cancel();recorder?.stop();tts?.shutdown();local.cancelDownload();local.stop();val job=currentJob;scope.cancel();if(job?.isActive==true)job.invokeOnCompletion{local.close()}else local.close();cloud.stopWatch();super.onDestroy()}
+    override fun onDestroy(){typingAnimation?.cancel();recorder?.stop();tts?.shutdown();if(receiverRegistered)unregisterReceiver(wakeReceiver);getSharedPreferences(ModelDownloadService.PREFS,MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(downloadListener);local.stop();val job=currentJob;scope.cancel();if(job?.isActive==true)job.invokeOnCompletion{local.close()}else local.close();cloud.stopWatch();super.onDestroy()}
 }

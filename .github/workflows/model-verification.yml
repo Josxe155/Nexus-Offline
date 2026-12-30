@@ -25,3 +25,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq espeak-ng
           python scripts/verify_multimodal.py "$RUNNER_TEMP/nexus.litertlm"
+      - name: Reduced context CPU inference
+        run: python scripts/verify_compact.py "$RUNNER_TEMP/nexus.litertlm"
+      - name: Offline wake phrase audio checks
+        run: |
+          pip install vosk==0.3.45
+          sudo apt-get install -y -qq ffmpeg
+          python scripts/verify_wakeword.py
