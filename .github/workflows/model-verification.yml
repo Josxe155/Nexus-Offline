@@ -20,3 +20,8 @@ jobs:
           echo "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415  $RUNNER_TEMP/nexus.litertlm" | sha256sum -c
       - name: Real Spanish CPU inference
         run: python scripts/verify_model.py "$RUNNER_TEMP/nexus.litertlm"
+      - name: Real voice and image inference
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng
+          python scripts/verify_multimodal.py "$RUNNER_TEMP/nexus.litertlm"

@@ -2,5 +2,6 @@
   "projectId": "nexus-offline-ec",
   "applicationId": "1:967876767285:android:becda315e4b92bacc08b7c",
   "apiKey": "AIzaSyA4d_TGVnIdKrp0Y6mBuszUImd2aUm2whI",
-  "databaseUrl": "https://nexus-offline-ec-default-rtdb.firebaseio.com"
+  "databaseUrl": "https://nexus-offline-ec-default-rtdb.firebaseio.com",
+  "webClientId": "967876767285-f36i4ovi6eestqq7n0i94ndpbte14rkn.apps.googleusercontent.com"
 }
